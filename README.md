@@ -26,6 +26,12 @@ Useful options: `--name-prefix CX-`, `--include-regex`, `--security-only`, `--no
 `--match-on name` (only if Entra emits display names), `--claim`, `--sync-mode`.
 Exit code 1 if any item failed. Mapping gives group membership only; assign roles to the CxOne groups separately.
 
-## Notes on CheckmarxPythonSDK (as of review)
-- `IdentityProvidersApi.post_instances/post_mappers` return `False` on success (expect 200, Keycloak sends 201); `put_instance`/`delete_instance` likewise (204). This tool ignores those return values and verifies by reading back.
-- `IdentityProviderRepresentation.from_dict` fails on newer Keycloak (`unexpected keyword 'types'`), so `get_instances/get_instance` raise; this tool uses a raw call. Most Keycloak DTOs use the same strict `cls(**data)` pattern.
+## Notes on CheckmarxPythonSDK
+`requirements.txt` pins the SDK to commit `87a48d7` of `cx-happy-yang/checkmarx-python-sdk`
+(branch `fix/keycloak-idp-status-codes-and-lenient-dto`) because the next PyPI release is not out yet.
+That commit fixes two bugs this tool otherwise has to work around: Keycloak mutating calls
+(`post_mappers`, `post_instances`, ...) returned `False` on success (201/204 vs 200), and
+`IdentityProvidersApi.get_instances/get_instance` raised on newer Keycloak (`unexpected keyword 'types'`).
+The tool still verifies results by reading back, so it also works with older SDK versions.
+Installing needs `git` and access to github.com. If the PyPI 1.9.6 SDK is already installed, pip will not replace it
+(same version number): use `pip install --force-reinstall --no-deps -r requirements.txt`.

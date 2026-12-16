@@ -1,4 +1,6 @@
-CheckmarxPythonSDK
+# Pinned to the fork commit with the Keycloak status-code / lenient-DTO fixes until the next PyPI release.
+# Replace with `CheckmarxPythonSDK>=<new version>` once released.
+CheckmarxPythonSDK @ git+https://github.com/cx-happy-yang/checkmarx-python-sdk.git@87a48d7aa4e6f81ac13d246083fa745be515932b
 msal>=1.28
 httpx>=0.27
 pytest>=8
