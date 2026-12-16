@@ -63,8 +63,30 @@ class EntraClient:
             url, p = page.get("@odata.nextLink"), None  # nextLink already carries the query
 
     def list_groups(self, name_prefix=None, security_only=False, include_regex: Optional[str] = None) -> List[EntraGroup]:
-        rx = re.compile(include_regex) if include_regex else None
-        return [
-            g for g in self.iter_groups(name_prefix, security_only)
-            if g.display_name and (rx is None or rx.search(g.display_name))
-        ]
+        return filter_groups(self.iter_groups(name_prefix, security_only), include_regex=include_regex)
+
+
+def filter_groups(groups, name_prefix: Optional[str] = None, include_regex: Optional[str] = None) -> List[EntraGroup]:
+    rx = re.compile(include_regex) if include_regex else None
+    return [
+        g for g in groups
+        if g.display_name and (not name_prefix or g.display_name.startswith(name_prefix))
+        and (rx is None or rx.search(g.display_name))
+    ]
+
+
+def read_groups_csv(path: str) -> List[EntraGroup]:
+    """Offline source: CSV with columns id (or objectId) and displayName, e.g. exported from the Entra portal."""
+    import csv
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = list(csv.DictReader(fh))
+    out = []
+    for r in rows:
+        low = {k.strip().lower(): (v or "").strip() for k, v in r.items() if k}
+        oid, name = low.get("id") or low.get("objectid") or low.get("object id"), low.get("displayname") or low.get("display name")
+        if not oid and not name:
+            continue  # blank line
+        if not oid or not name:
+            raise ValueError(f"{path}: every row needs id and displayName columns, got {list(r)}")
+        out.append(EntraGroup(oid, name))
+    return out

@@ -2,9 +2,18 @@
 
 Maps Microsoft Entra ID groups to Checkmarx One for a SAML identity provider. For each Entra group it
 (1) creates a CxOne group of the same name if missing and (2) adds a SAML **Advanced Attribute to Group**
-mapper (`saml-advanced-group-idp-mapper`) that puts users in that group when the SAML assertion's group claim
-contains the Entra group's object ID. Reruns are idempotent (mapper name = `entra-<objectId>`).
+mapper that puts users in that group when the SAML assertion's group claim contains the Entra group's object ID.
 Dry-run by default.
+
+Mapper type (`--mapper-type`): `classic` (default) is Checkmarx's *SAML Attribute to Groups*
+(`saml-groups-idp-mapper`), the same type as mappers created by hand in the CxOne UI; `advanced` is Keycloak's
+*Advanced Attribute to Group*. (`custom-group-saml-idp-mapper` — one mapper for all groups — only works if Entra
+sends group *names*, not IDs, so it is not used.)
+
+**No duplicated effort:** before changing anything the tool reads the IdP's existing mappers. A group whose
+claim/value is already mapped to the same CxOne group (by a hand-made mapper of either type, any name) is reported
+`up-to-date`; one already mapped to a *different* group is `skipped` as a conflict. Mappers it creates are named
+`entra-<objectId>`, so reruns are idempotent.
 
 Libraries: `msal` + `httpx` (Microsoft Graph) and `CheckmarxPythonSDK` (CxOne IAM).
 
@@ -22,6 +31,8 @@ Libraries: `msal` + `httpx` (Microsoft Graph) and `CheckmarxPythonSDK` (CxOne IA
 .venv/bin/python -m cxone_saml_group_mapper --alias saml --report reports/plan.csv            # dry run
 .venv/bin/python -m cxone_saml_group_mapper --alias saml --report reports/result.csv --apply  # execute
 ```
+`--groups-csv file.csv` (columns `id,displayName`) reads groups from a file instead of Microsoft Graph, e.g. an
+Entra portal export, or when Graph access is not available yet.
 Useful options: `--name-prefix CX-`, `--include-regex`, `--security-only`, `--no-create-groups`,
 `--match-on name` (only if Entra emits display names), `--claim`, `--sync-mode`.
 Exit code 1 if any item failed. Mapping gives group membership only; assign roles to the CxOne groups separately.

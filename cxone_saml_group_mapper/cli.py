@@ -5,7 +5,7 @@ import os
 import sys
 from collections import Counter
 
-from .entra import EntraClient
+from .entra import EntraClient, filter_groups, read_groups_csv
 from . import sync
 
 
@@ -22,6 +22,10 @@ def parse_args(argv=None):
                         "is configured to emit group display names.")
     p.add_argument("--sync-mode", choices=["FORCE", "INHERIT", "IMPORT", "LEGACY"], default="FORCE",
                    help="Mapper sync mode (FORCE re-evaluates membership on every login)")
+    p.add_argument("--mapper-type", choices=["classic", "advanced"], default="classic",
+                   help="classic = Checkmarx 'SAML Attribute to Groups' (saml-groups-idp-mapper, default, same as "
+                        "hand-made mappers); advanced = Keycloak 'Advanced Attribute to Group'")
+    p.add_argument("--groups-csv", help="Read groups from a CSV (columns id,displayName) instead of Microsoft Graph")
     p.add_argument("--name-prefix", help="Only Entra groups whose display name starts with this")
     p.add_argument("--include-regex", help="Only Entra groups whose display name matches this regex")
     p.add_argument("--security-only", action="store_true", help="Skip Microsoft 365/mail groups")
@@ -36,7 +40,10 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s")
-    missing = [k for k in ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET") if not os.environ.get(k)]
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)  # one INFO line per request is too chatty for 500 groups
+    missing = [] if args.groups_csv else [
+        k for k in ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET") if not os.environ.get(k)]
     if missing:
         print(f"Missing environment variables: {', '.join(missing)}", file=sys.stderr)
         return 2
@@ -52,18 +59,21 @@ def main(argv=None) -> int:
         print(f"Identity provider '{args.alias}' is not a SAML provider", file=sys.stderr)
         return 2
 
-    entra = EntraClient(os.environ["AZURE_TENANT_ID"], os.environ["AZURE_CLIENT_ID"], os.environ["AZURE_CLIENT_SECRET"])
-    groups = entra.list_groups(args.name_prefix, args.security_only, args.include_regex)
+    if args.groups_csv:
+        groups = filter_groups(read_groups_csv(args.groups_csv), args.name_prefix, args.include_regex)
+    else:
+        entra = EntraClient(os.environ["AZURE_TENANT_ID"], os.environ["AZURE_CLIENT_ID"], os.environ["AZURE_CLIENT_SECRET"])
+        groups = entra.list_groups(args.name_prefix, args.security_only, args.include_regex)
     print(f"Entra groups selected: {len(groups)}")
 
     items = sync.build_plan(
         groups,
         sync.fetch_all_groups(groups_api, realm),
-        {m.name for m in idp_api.get_mappers(realm, args.alias)},
-        args.create_groups,
+        idp_api.get_mappers(realm, args.alias),
+        args.create_groups, args.claim, args.match_on,
     )
     if args.apply:
-        sync.apply_plan(items, groups_api, idp_api, realm, args.alias, args.claim, args.match_on, args.sync_mode)
+        sync.apply_plan(items, groups_api, idp_api, realm, args.alias, args.claim, args.match_on, args.sync_mode, args.mapper_type)
         sync.verify(items, groups_api, idp_api, realm, args.alias)
     else:
         print("DRY RUN (no changes). Re-run with --apply to execute.")
