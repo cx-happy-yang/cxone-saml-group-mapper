@@ -125,6 +125,32 @@ Filters can be combined. For a large rollout, the safest approach is often an ex
 you want to `groups.csv` (columns `id,displayName`, a header row is required, blank lines are ignored) and run
 `--groups-csv groups.csv`. Because `--groups-csv` does not call Graph, it also works before the Entra app is set up.
 
+### Checking what the SAML groups claim carries (ID or name?)
+
+Entra can emit group **object IDs** (the default), **display names** ("Cloud-only group display names") or, for groups
+synced from on-premises AD, **sAMAccountName**. The mappers must use the same kind of value as the assertion, or no
+user will land in any group, and the tool cannot see that on its own. So before the first real run:
+
+```bash
+.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --check-claim
+```
+
+It reads (read-only) the SAML app's group-claim settings from Microsoft Graph, counts cloud-only vs synced groups,
+compares with the values of the mappers already on the identity provider, and prints which `--match-on` to use:
+
+```
+  - groupMembershipClaims = SecurityGroup
+  - SAML groups claim extra properties = none (default)
+  - groups in tenant: 4 (4 cloud-only, 0 synced from on-premises AD)
+  - Default: groups are emitted by OBJECT ID -> use --match-on id (the tool's default).
+Group claim carries: ID  ->  run with --match-on id
+```
+
+The app checked is `AZURE_CLIENT_ID`; pass `--app-id` if the SAML application is a different registration.
+If Graph refuses to read the application, add the `Application.Read.All` application permission. This reflects the
+app's *configuration*; for a large rollout also confirm with one real SAML assertion (browser SAML-tracer extension).
+Exit code 1 means the claim kind is one the tool cannot map yet (sAMAccountName) or no group claim is sent.
+
 ### Assigning roles to the groups
 
 Give the role names as they appear in CxOne:

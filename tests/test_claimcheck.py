@@ -1,0 +1,36 @@
+from cxone_saml_group_mapper.claimcheck import describe_group_claim as d
+
+G = lambda n, synced=None: {"displayName": n, "onPremisesSyncEnabled": synced}
+GUID = "55312674-4562-41e0-897d-5322d32fa697"
+
+
+def app(gmc="SecurityGroup", flags=None, claim=True):
+    saml = [{"name": "groups", "additionalProperties": flags or []}] if claim else []
+    return {"groupMembershipClaims": gmc, "optionalClaims": {"saml2Token": saml}}
+
+
+def test_default_is_object_id():
+    v = d(app(), [G("a"), G("b")], [GUID])
+    assert (v.emits, v.suggested_match_on) == ("id", "id")
+    assert not any("WARNING" in n for n in v.notes)
+
+
+def test_cloud_displayname_is_name():
+    v = d(app("ApplicationGroup", ["cloud_displayname"]), [G("a")], [])
+    assert (v.emits, v.suggested_match_on) == ("name", "name")
+    assert any("ASSIGNED" in n for n in v.notes)
+
+
+def test_sam_account_name_not_supported_yet():
+    v = d(app(flags=["sam_account_name"]), [G("a", True)], [])
+    assert (v.emits, v.suggested_match_on) == ("sam", None)
+
+
+def test_no_group_claim():
+    v = d(app("None", claim=False), [G("a")], [])
+    assert (v.emits, v.suggested_match_on) == ("none", None)
+
+
+def test_existing_mapper_values_cross_check():
+    assert any("WARNING" in n for n in d(app(), [], [GUID, "Devs"]).notes)
+    assert any("WARNING" in n for n in d(app(flags=["cloud_displayname"]), [], [GUID]).notes)

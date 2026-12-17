@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 
-from . import __version__, roles as roles_mod, sync
+from . import __version__, claimcheck, roles as roles_mod, sync
 from .entra import EntraClient, filter_groups, read_groups_csv
 
 log = logging.getLogger("cxone_saml_group_mapper")
@@ -41,6 +41,11 @@ def parse_args(argv=None):
                    help="Which CxOne role model to use (default: detect)")
     p.add_argument("--reconcile-roles", action="store_true",
                    help="Also add missing roles to groups that are already fully set up (add-only)")
+    p.add_argument("--check-claim", action="store_true",
+                   help="Do not map anything: read the Entra app's group-claim settings and say whether the SAML "
+                        "assertion carries group object IDs or names (and which --match-on to use)")
+    p.add_argument("--app-id", help="Entra application (client) ID of the SAML app for --check-claim "
+                                    "(default: AZURE_CLIENT_ID)")
     p.add_argument("--report", help="Write the plan/result to this CSV file")
     p.add_argument("--log-file", help="Write the detailed log here (default: logs/run-<timestamp>.log)")
     p.add_argument("--apply", action="store_true", help="Actually create groups, roles and mappers")
@@ -81,7 +86,7 @@ def main(argv=None) -> int:
              "APPLY" if args.apply else "DRY RUN", log_file)
     log.debug("arguments: %s", {k: v for k, v in vars(args).items()})  # no secrets are ever passed as arguments
 
-    missing = [] if args.groups_csv else [
+    missing = [] if (args.groups_csv and not args.check_claim) else [
         k for k in ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET") if not os.environ.get(k)]
     if missing:
         log.error("Missing environment variables: %s", ", ".join(missing))
@@ -104,6 +109,20 @@ def main(argv=None) -> int:
     if resp.json().get("providerId") != "saml":
         log.error("Identity provider '%s' is not a SAML provider", args.alias)
         return 2
+
+    if args.check_claim:
+        entra = EntraClient(os.environ["AZURE_TENANT_ID"], os.environ["AZURE_CLIENT_ID"], os.environ["AZURE_CLIENT_SECRET"])
+        verdict = claimcheck.run_check(entra, args.app_id or os.environ["AZURE_CLIENT_ID"],
+                                       idp_api.get_mappers(realm, args.alias), args.claim)
+        print("SAML group claim check:")
+        for n in verdict.notes:
+            print(f"  - {n}")
+            log.info("claim check: %s", n)
+        print(f"Group claim carries: {verdict.emits.upper()}" +
+              (f"  ->  run with --match-on {verdict.suggested_match_on}" if verdict.suggested_match_on else ""))
+        log.info("claim check verdict: emits=%s suggested --match-on=%s", verdict.emits, verdict.suggested_match_on)
+        print(f"Log: {log_file}")
+        return 0 if verdict.suggested_match_on else 1
 
     # Roles are validated first, so a typo stops the run before anything is read or changed.
     backend = None
