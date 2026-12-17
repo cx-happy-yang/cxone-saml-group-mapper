@@ -29,14 +29,20 @@ class FakeBackend:
 
 
 class FakeGroups:
-    def __init__(self, existing=None):
-        self.groups = dict(existing or {})
+    base_url = "http://x"
 
-    def post_groups(self, realm, rep):
-        self.groups[rep.name] = f"gid-{rep.name}"
-        return True
+    def __init__(self, existing=None, send_location=True):
+        self.groups, self.send_location, self.lookups = dict(existing or {}), send_location, 0
+        self.api_client = SimpleNamespace(call_api=self._call_api)
+
+    def _call_api(self, method, url, json=None):
+        assert method == "POST" and url.endswith("/r/groups")
+        self.groups[json["name"]] = f"gid-{json['name']}"
+        loc = f"http://x/r/groups/gid-{json['name']}" if self.send_location else ""
+        return SimpleNamespace(status_code=201, headers={"location": loc} if loc else {})
 
     def get_groups_by_realm(self, realm, brief_representation=True, first=0, max=100, search=None, exact=None):
+        self.lookups += 1
         return [SimpleNamespace(name=n, id=i) for n, i in self.groups.items() if search is None or n == search]
 
 
@@ -165,3 +171,11 @@ def test_reconcile_only_topup_is_reported_as_updated():
     sync.plan_roles(items, b, ["view-projects"], reconcile=True)
     sync.apply_plan(items, groups, idp, "r", "saml", sync.DEFAULT_CLAIM, "id", "FORCE", "classic", b)
     assert items[0].status == "updated" and idp.created == [] and b.have["gid-A"] == {"view-projects"}
+
+
+@pytest.mark.parametrize("send_location,lookups", [(True, 0), (False, 1)])
+def test_group_id_comes_from_location_header_with_lookup_fallback(send_location, lookups):
+    b, groups, idp = FakeBackend(), FakeGroups(send_location=send_location), FakeIdp()
+    items = sync.build_plan([G("1", "A")], {}, [])
+    sync.apply_plan(items, groups, idp, "r", "saml", sync.DEFAULT_CLAIM, "id", "FORCE", "classic", b)
+    assert items[0].group_id == "gid-A" and groups.lookups == lookups

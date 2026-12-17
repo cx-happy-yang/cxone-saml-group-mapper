@@ -70,6 +70,7 @@ def setup_logging(log_file: str, verbose: bool) -> None:
     # Request lines (method + URL) are kept in the file as an audit trail; headers and bodies are never logged.
     logging.getLogger("httpx").setLevel(logging.INFO)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("msal").setLevel(logging.WARNING)  # its debug output echoes token responses (masked)
 
 
 def main(argv=None) -> int:

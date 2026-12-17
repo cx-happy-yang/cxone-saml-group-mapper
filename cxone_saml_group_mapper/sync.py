@@ -158,6 +158,17 @@ def _find_group_id(groups_api, realm: str, name: str) -> str:
     return gid
 
 
+def create_group(groups_api, realm: str, name: str) -> str:
+    """Create a top-level group and return its id.
+
+    Keycloak answers 201 with a Location header ending in the new id, which saves one lookup request per group.
+    (POST /groups ignores role fields: roles need their own call.) Falls back to a lookup if the header is missing.
+    """
+    resp = groups_api.api_client.call_api("POST", f"{groups_api.base_url}/{realm}/groups", json={"name": name})
+    gid = (resp.headers.get("location") or "").rstrip("/").rsplit("/", 1)[-1]
+    return gid or _find_group_id(groups_api, realm, name)
+
+
 def apply_plan(items: List[Item], groups_api, idp_api, realm: str, alias: str, claim: str,
                match_on: str, sync_mode: str, kind: str = "classic", roles_backend=None) -> None:
     """Per group: create group -> assign roles (verified) -> create mapper last.
@@ -165,7 +176,6 @@ def apply_plan(items: List[Item], groups_api, idp_api, realm: str, alias: str, c
     The mapper goes last on purpose: if anything before it fails, no mapper exists, so the next run sees the group as
     not yet set up and finishes the job (including the roles).
     """
-    from CheckmarxPythonSDK.CxOne.KeycloakAPI.dto.GroupRepresentation import GroupRepresentation
     from CheckmarxPythonSDK.CxOne.KeycloakAPI.dto.IdentityProviderMapperRepresentation import (
         IdentityProviderMapperRepresentation,
     )
@@ -174,8 +184,7 @@ def apply_plan(items: List[Item], groups_api, idp_api, realm: str, alias: str, c
         tag = f"[{it.cx_name}] ({n}/{len(todo)})"
         try:
             if it.create_group:
-                groups_api.post_groups(realm, GroupRepresentation(name=it.cx_name))
-                it.group_id = _find_group_id(groups_api, realm, it.cx_name)
+                it.group_id = create_group(groups_api, realm, it.cx_name)
                 log.info("%s created group id=%s", tag, it.group_id)
             if it.roles_to_add:
                 roles_backend.assign(it.group_id, it.roles_to_add)

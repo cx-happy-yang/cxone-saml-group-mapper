@@ -144,6 +144,8 @@ Give the role names as they appear in CxOne:
   `--reconcile-roles`, which tops up missing roles on them too. Skipped groups (conflicts, duplicates) never get roles.
 - **Add-only:** roles a group already has are never removed. The dry run lists the roles each group would receive
   (`roles_to_add` column in the report).
+- **Why separate calls:** CxOne/Keycloak ignores roles sent while creating a group (tested), so creating the group,
+  assigning its roles and creating the mapper are three separate requests per group.
 - **Order and safety:** for each group the tool creates the group, assigns the roles, reads them back to verify, and
   only then creates the mapper. If a role assignment fails, that group gets no mapper and is reported `failed`;
   simply run the same command again and it finishes the job. A failure on one group does not stop the others.
@@ -194,7 +196,7 @@ Every run writes a detailed log file (`logs/run-<timestamp>.log`, or `--log-file
 and the file is never overwritten by a later run. It records the settings used, which Entra groups were read, the
 decision for every group and why, the roles each group needs, every group, role and mapper created (with CxOne
 ids), the verification result, every failure (with stack trace at debug level) and the HTTP request lines (method and
-URL only; no tokens, secrets or request bodies are logged). The console shows the same at a shorter level; add `-v`
+URL only; no tokens, secrets or request bodies are logged, and the Microsoft auth library's debug output is switched off). The console shows the same at a shorter level; add `-v`
 for debug output there too. Keep the log of an `--apply` run as the record of what was changed.
 
 ## 5. How duplicates are avoided
