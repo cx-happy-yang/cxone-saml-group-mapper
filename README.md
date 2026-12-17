@@ -15,6 +15,21 @@ It is safe to run again and again: it never creates duplicates, and it does noth
 
 ---
 
+## Supported and unsupported Entra setups
+
+| Entra SAML groups claim | Supported |
+|---|---|
+| Group **object ID** (Entra's default) | Yes (`--match-on id`) |
+| Group **display name** ("Cloud-only group display names") | Yes (`--match-on name`) |
+| **sAMAccountName** (also `DNSDomain\sAMAccountName` / `NetBIOSDomain\sAMAccountName`), used by enterprise tenants with groups synced from on-premises Active Directory | **No** |
+| The app sends **no group claim** at all | **No** |
+
+For the two unsupported cases the tool does not guess: with `--match-on auto` (the default) it stops with exit code 2
+and an explanation in the console and the log, **before changing anything in CxOne**. Fix the claim in Entra
+(SAML app → Single sign-on → Attributes & Claims → Groups claim) and run again. You can see the verdict at any time
+with `--check-claim`. Forcing `--match-on id|name` skips the check and is only sensible if you know what the
+assertion really carries.
+
 ## 1. What you need
 
 | Item | Notes |
