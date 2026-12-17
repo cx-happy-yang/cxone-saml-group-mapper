@@ -101,29 +101,40 @@ or from environment variables `CXONE_SERVER`, `CXONE_ACCESS_CONTROL_URL`, `CXONE
 
 ## 4. How to run
 
-Always start with a **dry run** (the default). It changes nothing:
+**One command does everything.** It checks what the SAML app sends (group IDs or names), checks that your roles exist,
+reads the Entra groups, reads what already exists in CxOne, and then creates only what is missing: the group, its
+roles and its mapper.
 
 ```bash
-.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --report reports/plan.csv
+.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --roles ast-scanner "CUSTOM - Developer"
 ```
 
-Example output:
+Run it **without `--apply` first**. That is a dry run: it prints and saves the plan and changes nothing. If the plan
+looks right, run the *same command* with `--apply` added:
+
+```bash
+.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --roles ast-scanner "CUSTOM - Developer" --apply
+```
+
+That is all. `--roles` is optional (leave it out to only create groups and mappers). Each run writes a log
+(`logs/run-<timestamp>.log`) and a CSV report (`reports/run-<timestamp>.csv`); use `--log-file` / `--report` only if you
+want other paths. Example dry-run output (illustrative numbers; real output is in the worked example below):
 
 ```
+Group claim matching: id (auto-detected)
 Entra groups selected: 4
 DRY RUN (no changes). Re-run with --apply to execute.
   planned: 3
   up-to-date: 1
-Report: reports/plan.csv
-```
-
-Open `reports/plan.csv`, check it, then run the same command with `--apply`:
-
-```bash
-.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --report reports/result.csv --apply
+  role assignments planned: 6
+Report: reports/run-20261217-153012.csv
+Log: logs/run-20261217-153012.log
 ```
 
 After applying, the tool reads CxOne again and confirms that everything it created is really there.
+
+Optional: `--check-claim` only prints what the SAML app sends and exits, without planning anything. You never need it
+before a normal run, because every run does the same check itself.
 
 ### Choosing which groups
 

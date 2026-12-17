@@ -47,7 +47,7 @@ def parse_args(argv=None):
                         "assertion carries group object IDs or names (and which --match-on to use)")
     p.add_argument("--app-id", help="Entra application (client) ID of the SAML app for --check-claim "
                                     "(default: AZURE_CLIENT_ID)")
-    p.add_argument("--report", help="Write the plan/result to this CSV file")
+    p.add_argument("--report", help="Write the plan/result CSV here (default: reports/run-<timestamp>.csv, next to the log)")
     p.add_argument("--log-file", help="Write the detailed log here (default: logs/run-<timestamp>.log)")
     p.add_argument("--apply", action="store_true", help="Actually create groups, roles and mappers")
     p.add_argument("-v", "--verbose", action="store_true", help="Show debug messages on the console too")
@@ -81,7 +81,9 @@ def setup_logging(log_file: str, verbose: bool) -> None:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    log_file = args.log_file or f"logs/run-{datetime.now():%Y%m%d-%H%M%S}.log"
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    log_file = args.log_file or f"logs/run-{stamp}.log"
+    report_file = None if args.check_claim else (args.report or f"reports/run-{stamp}.csv")
     setup_logging(log_file, args.verbose)
     log.info("cxone-saml-group-mapper %s; mode=%s; log file: %s", __version__,
              "APPLY" if args.apply else "DRY RUN", log_file)
@@ -189,16 +191,16 @@ def main(argv=None) -> int:
     for i in items:
         if i.status == "failed":
             log.error("FAILED [%s]: %s", i.cx_name, i.detail)
-    if args.report:
-        os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
-        with open(args.report, "w", newline="", encoding="utf-8") as fh:
+    if report_file:
+        os.makedirs(os.path.dirname(os.path.abspath(report_file)), exist_ok=True)
+        with open(report_file, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["entra_object_id", "entra_display_name", "cxone_group", "create_group", "create_mapper",
                         "roles_to_add", "roles_added", "status", "detail"])
             for i in items:
                 w.writerow([i.entra.object_id, i.entra.display_name, i.cx_name, i.create_group, i.create_mapper,
                             "|".join(i.roles_to_add), "|".join(i.roles_added), i.status, i.detail])
-        print(f"Report: {args.report}")
+        print(f"Report: {report_file}")
     print(f"Log: {log_file}")
     return 1 if counts.get("failed") else 0
 
