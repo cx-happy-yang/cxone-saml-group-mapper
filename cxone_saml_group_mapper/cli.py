@@ -4,15 +4,18 @@ import logging
 import os
 import sys
 from collections import Counter
+from datetime import datetime
 
+from . import __version__, roles as roles_mod, sync
 from .entra import EntraClient, filter_groups, read_groups_csv
-from . import sync
+
+log = logging.getLogger("cxone_saml_group_mapper")
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         prog="cxone-saml-group-mapper",
-        description="Create CxOne groups and SAML group mappers from Microsoft Entra ID groups. "
+        description="Create CxOne groups (with roles) and SAML group mappers from Microsoft Entra ID groups. "
                     "Dry-run unless --apply is given.")
     p.add_argument("--alias", required=True, help="Alias of the SAML identity provider in CxOne")
     p.add_argument("--claim", default=sync.DEFAULT_CLAIM, help="SAML attribute name carrying group membership "
@@ -31,65 +34,134 @@ def parse_args(argv=None):
     p.add_argument("--security-only", action="store_true", help="Skip Microsoft 365/mail groups")
     p.add_argument("--no-create-groups", dest="create_groups", action="store_false",
                    help="Only map to CxOne groups that already exist")
+    p.add_argument("--roles", nargs="+", metavar="ROLE",
+                   help="CxOne role names to assign to every group the tool sets up (quote names with spaces)")
+    p.add_argument("--roles-file", help="Text file with one role name per line ('#' starts a comment)")
+    p.add_argument("--roles-backend", choices=["auto", "keycloak", "access-management"], default="auto",
+                   help="Which CxOne role model to use (default: detect)")
+    p.add_argument("--reconcile-roles", action="store_true",
+                   help="Also add missing roles to groups that are already fully set up (add-only)")
     p.add_argument("--report", help="Write the plan/result to this CSV file")
-    p.add_argument("--apply", action="store_true", help="Actually create groups and mappers")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--log-file", help="Write the detailed log here (default: logs/run-<timestamp>.log)")
+    p.add_argument("--apply", action="store_true", help="Actually create groups, roles and mappers")
+    p.add_argument("-v", "--verbose", action="store_true", help="Show debug messages on the console too")
     return p.parse_args(argv)
+
+
+class _NoHttpLib(logging.Filter):
+    def filter(self, record):
+        return not record.name.startswith(("httpx", "httpcore"))
+
+
+def setup_logging(log_file: str, verbose: bool) -> None:
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.setLevel(logging.DEBUG)
+    console = logging.StreamHandler()
+    console.setLevel(logging.DEBUG if verbose else logging.INFO)
+    console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    console.addFilter(_NoHttpLib())  # one line per HTTP request is far too chatty for 500 groups
+    root.addHandler(console)
+    os.makedirs(os.path.dirname(os.path.abspath(log_file)), exist_ok=True)
+    fh = logging.FileHandler(log_file, encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root.addHandler(fh)
+    # Request lines (method + URL) are kept in the file as an audit trail; headers and bodies are never logged.
+    logging.getLogger("httpx").setLevel(logging.INFO)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s")
-    for noisy in ("httpx", "httpcore"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)  # one INFO line per request is too chatty for 500 groups
+    log_file = args.log_file or f"logs/run-{datetime.now():%Y%m%d-%H%M%S}.log"
+    setup_logging(log_file, args.verbose)
+    log.info("cxone-saml-group-mapper %s; mode=%s; log file: %s", __version__,
+             "APPLY" if args.apply else "DRY RUN", log_file)
+    log.debug("arguments: %s", {k: v for k, v in vars(args).items()})  # no secrets are ever passed as arguments
+
     missing = [] if args.groups_csv else [
         k for k in ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET") if not os.environ.get(k)]
     if missing:
-        print(f"Missing environment variables: {', '.join(missing)}", file=sys.stderr)
+        log.error("Missing environment variables: %s", ", ".join(missing))
+        return 2
+
+    wanted_roles = roles_mod.normalize((args.roles or []) + (roles_mod.read_roles_file(args.roles_file)
+                                                            if args.roles_file else []))
+    if args.reconcile_roles and not wanted_roles:
+        log.error("--reconcile-roles needs --roles or --roles-file")
         return 2
 
     from CheckmarxPythonSDK.CxOne import GroupsApi, IdentityProvidersApi
     from CheckmarxPythonSDK.CxOne.config import construct_configuration
     realm = construct_configuration().tenant_name
     groups_api, idp_api = GroupsApi(), IdentityProvidersApi()
+    log.info("CxOne realm: %s; identity provider alias: %s", realm, args.alias)
 
-    # Raw call: the SDK's IdentityProviderRepresentation.from_dict rejects fields newer Keycloak returns.
+    # Raw call: the SDK's IdentityProviderRepresentation.from_dict used to reject fields newer Keycloak returns.
     resp = idp_api.api_client.call_api("GET", f"{idp_api.base_url}/{realm}/identity-provider/instances/{args.alias}")
     if resp.json().get("providerId") != "saml":
-        print(f"Identity provider '{args.alias}' is not a SAML provider", file=sys.stderr)
+        log.error("Identity provider '%s' is not a SAML provider", args.alias)
         return 2
+
+    # Roles are validated first, so a typo stops the run before anything is read or changed.
+    backend = None
+    if wanted_roles:
+        backend = roles_mod.make_backend(args.roles_backend, realm)
+        found, missing_roles = backend.resolve(wanted_roles)
+        for name, close in missing_roles:
+            log.error("Role '%s' does not exist in CxOne%s", name, f" (did you mean: {', '.join(close)}?)" if close else "")
+        if missing_roles:
+            log.error("%d of %d requested roles do not exist; nothing was changed", len(missing_roles), len(wanted_roles))
+            return 2
+        wanted_roles = found
+        log.info("Roles verified, all %d exist in CxOne: %s", len(wanted_roles), wanted_roles)
 
     if args.groups_csv:
         groups = filter_groups(read_groups_csv(args.groups_csv), args.name_prefix, args.include_regex)
+        log.info("Read %d groups from %s", len(groups), args.groups_csv)
     else:
         entra = EntraClient(os.environ["AZURE_TENANT_ID"], os.environ["AZURE_CLIENT_ID"], os.environ["AZURE_CLIENT_SECRET"])
         groups = entra.list_groups(args.name_prefix, args.security_only, args.include_regex)
+        log.info("Read %d groups from Microsoft Entra ID", len(groups))
     print(f"Entra groups selected: {len(groups)}")
 
-    items = sync.build_plan(
-        groups,
-        sync.fetch_all_groups(groups_api, realm),
-        idp_api.get_mappers(realm, args.alias),
-        args.create_groups, args.claim, args.match_on,
-    )
+    cx_groups = sync.fetch_all_groups(groups_api, realm)
+    mappers = idp_api.get_mappers(realm, args.alias)
+    log.info("CxOne currently has %d top-level groups and %d mappers on '%s'", len(cx_groups), len(mappers), args.alias)
+    items = sync.build_plan(groups, cx_groups, mappers, args.create_groups, args.claim, args.match_on)
+    if backend:
+        sync.plan_roles(items, backend, wanted_roles, args.reconcile_roles)
+
     if args.apply:
-        sync.apply_plan(items, groups_api, idp_api, realm, args.alias, args.claim, args.match_on, args.sync_mode, args.mapper_type)
+        sync.apply_plan(items, groups_api, idp_api, realm, args.alias, args.claim, args.match_on, args.sync_mode,
+                        args.mapper_type, backend)
         sync.verify(items, groups_api, idp_api, realm, args.alias)
     else:
         print("DRY RUN (no changes). Re-run with --apply to execute.")
 
-    for status, n in sorted(Counter(i.status for i in items).items()):
+    counts = Counter(i.status for i in items)
+    for status, n in sorted(counts.items()):
         print(f"  {status}: {n}")
+    if wanted_roles:
+        n_roles = sum(len(i.roles_added if args.apply else i.roles_to_add) for i in items)
+        print(f"  role assignments {'made' if args.apply else 'planned'}: {n_roles}")
+    log.info("summary: %s", dict(counts))
+    for i in items:
+        if i.status == "failed":
+            log.error("FAILED [%s]: %s", i.cx_name, i.detail)
     if args.report:
+        os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
         with open(args.report, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow(["entra_object_id", "entra_display_name", "cxone_group", "create_group",
-                        "create_mapper", "status", "detail"])
+            w.writerow(["entra_object_id", "entra_display_name", "cxone_group", "create_group", "create_mapper",
+                        "roles_to_add", "roles_added", "status", "detail"])
             for i in items:
-                w.writerow([i.entra.object_id, i.entra.display_name, i.cx_name, i.create_group,
-                            i.create_mapper, i.status, i.detail])
+                w.writerow([i.entra.object_id, i.entra.display_name, i.cx_name, i.create_group, i.create_mapper,
+                            "|".join(i.roles_to_add), "|".join(i.roles_added), i.status, i.detail])
         print(f"Report: {args.report}")
-    return 1 if any(i.status == "failed" for i in items) else 0
+    print(f"Log: {log_file}")
+    return 1 if counts.get("failed") else 0
 
 
 if __name__ == "__main__":

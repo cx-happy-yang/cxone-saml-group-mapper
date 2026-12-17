@@ -4,13 +4,14 @@ Maps **Microsoft Entra ID groups** to **Checkmarx One groups** for a SAML identi
 
 For every Entra group it:
 
-1. creates a CxOne group with the same name (if it does not exist yet), and
-2. adds a SAML group mapper to your identity provider, so a user whose SAML assertion contains that Entra group's
+1. creates a CxOne group with the same name (if it does not exist yet),
+2. optionally **assigns the CxOne roles you name** to that group (checked first, verified afterwards), and
+3. adds a SAML group mapper to your identity provider, so a user whose SAML assertion contains that Entra group's
    **object ID** is placed in that CxOne group at login.
 
 It is safe to run again and again: it never creates duplicates, and it does nothing unless you pass `--apply`.
 
-> It only manages **group membership**. Assign roles to the CxOne groups (Access Management) separately.
+> Roles are **added, never removed**. Without `--roles` the tool only manages group membership.
 
 ---
 
@@ -124,6 +125,32 @@ Filters can be combined. For a large rollout, the safest approach is often an ex
 you want to `groups.csv` (columns `id,displayName`, a header row is required, blank lines are ignored) and run
 `--groups-csv groups.csv`. Because `--groups-csv` does not call Graph, it also works before the Entra app is set up.
 
+### Assigning roles to the groups
+
+Give the role names as they appear in CxOne:
+
+```bash
+.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --roles ast-scanner "CUSTOM - Developer"
+.venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --roles-file roles.txt --apply
+```
+
+`roles.txt`: one role per line; blank lines and lines starting with `#` are ignored. Both options can be combined.
+
+- **Roles are checked first, even in a dry run.** If any name does not exist the tool stops before changing anything
+  and suggests close matches (`Role 'view-projcts' does not exist in CxOne (did you mean: view-projects, ...?)`,
+  exit code 2).
+- **Which groups get the roles:** every group the tool sets up in that run, i.e. a group it creates, or an existing
+  CxOne group that does not have its mapper yet. Groups that are already fully set up are left alone unless you add
+  `--reconcile-roles`, which tops up missing roles on them too. Skipped groups (conflicts, duplicates) never get roles.
+- **Add-only:** roles a group already has are never removed. The dry run lists the roles each group would receive
+  (`roles_to_add` column in the report).
+- **Order and safety:** for each group the tool creates the group, assigns the roles, reads them back to verify, and
+  only then creates the mapper. If a role assignment fails, that group gets no mapper and is reported `failed`;
+  simply run the same command again and it finishes the job. A failure on one group does not stop the others.
+- **Role model:** `--roles-backend auto` (default) uses Access Management roles when the tenant has them and falls
+  back to the `ast-app` client roles (older tenants). Force one with `--roles-backend keycloak|access-management`.
+  The `ast-app.` prefix (as used in IdP role mappers) is accepted in role names.
+
 ### Other options
 
 | Option | Default | Notes |
@@ -133,7 +160,8 @@ you want to `groups.csv` (columns `id,displayName`, a header row is required, bl
 | `--claim` | `http://schemas.microsoft.com/ws/2008/06/identity/claims/groups` | SAML attribute that carries the groups |
 | `--match-on` | `id` | `id` = match on group object ID (Entra's default). `name` only if the app is configured to send group names |
 | `--sync-mode` | `FORCE` | `FORCE` re-evaluates membership at every login, so removing a user from a group in Entra takes effect |
-| `--report FILE` | – | Write the plan/result as CSV |
+| `--report FILE` | – | Write the plan/result as CSV (includes `roles_to_add` / `roles_added`) |
+| `--log-file FILE` | `logs/run-<timestamp>.log` | Detailed log, see below |
 | `-v` | – | Verbose logging |
 
 ### What the tool reports
@@ -143,7 +171,8 @@ Each group ends up in one of these states (counted in the summary and listed in 
 | Status | Meaning |
 |---|---|
 | `planned` | Dry run: would be created |
-| `created` | Group and/or mapper created and verified |
+| `created` | Group and/or mapper (and roles) created and verified |
+| `updated` | Only roles were added to an already set-up group (`--reconcile-roles`) |
 | `up-to-date` | Nothing to do; the group and mapper already exist |
 | `skipped` | Deliberately not changed; see the `detail` column |
 | `failed` | An error occurred; see `detail`. The run continues with the other groups |
@@ -158,6 +187,15 @@ Reasons you may see for `skipped`:
 Exit code: `0` success, `1` at least one group failed, `2` configuration problem.
 
 ---
+
+### Logging
+
+Every run writes a detailed log file (`logs/run-<timestamp>.log`, or `--log-file`), whether it is a dry run or not,
+and the file is never overwritten by a later run. It records the settings used, which Entra groups were read, the
+decision for every group and why, the roles each group needs, every group, role and mapper created (with CxOne
+ids), the verification result, every failure (with stack trace at debug level) and the HTTP request lines (method and
+URL only; no tokens, secrets or request bodies are logged). The console shows the same at a shorter level; add `-v`
+for debug output there too. Keep the log of an `--apply` run as the record of what was changed.
 
 ## 5. How duplicates are avoided
 

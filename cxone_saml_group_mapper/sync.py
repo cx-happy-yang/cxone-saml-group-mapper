@@ -1,7 +1,7 @@
 """Plan and apply Entra group -> CxOne group + SAML IdP mapper."""
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .entra import EntraGroup
@@ -32,8 +32,11 @@ class Item:
     cx_name: str
     create_group: bool = False
     create_mapper: bool = False
-    status: str = "planned"   # planned | up-to-date | skipped | created | failed
+    status: str = "planned"   # planned | up-to-date | skipped | created | updated | failed
     detail: str = ""
+    group_id: Optional[str] = None
+    roles_to_add: List[str] = field(default_factory=list)
+    roles_added: List[str] = field(default_factory=list)
 
 
 def existing_bindings(mappers) -> Dict[Tuple[str, str], set]:
@@ -56,7 +59,7 @@ def match_value(g: EntraGroup, match_on: str) -> str:
     return g.object_id if match_on == "id" else g.display_name
 
 
-def build_plan(entra_groups: List[EntraGroup], cx_group_names: set, mappers, create_groups: bool = True,
+def build_plan(entra_groups: List[EntraGroup], cx_group_names: Dict[str, str], mappers, create_groups: bool = True,
                claim: str = DEFAULT_CLAIM, match_on: str = "id") -> List[Item]:
     mapper_names = {m.name for m in mappers}
     bindings = existing_bindings(mappers)
@@ -69,6 +72,7 @@ def build_plan(entra_groups: List[EntraGroup], cx_group_names: set, mappers, cre
             continue
         seen[it.cx_name] = g.object_id
         exists = it.cx_name in cx_group_names
+        it.group_id = cx_group_names.get(it.cx_name)
         if not exists and not create_groups:
             it.status, it.detail = "skipped", "CxOne group missing and --no-create-groups set"
             continue
@@ -86,7 +90,31 @@ def build_plan(entra_groups: List[EntraGroup], cx_group_names: set, mappers, cre
         it.create_group = not exists
         if not it.create_group and not it.create_mapper:
             it.status = "up-to-date"
+    for it in items:
+        log.info("plan [%s] entra=%s -> %s%s", it.cx_name, it.entra.object_id, it.status,
+                 f" ({it.detail})" if it.detail else "")
+        log.debug("plan [%s] create_group=%s create_mapper=%s existing_group_id=%s",
+                  it.cx_name, it.create_group, it.create_mapper, it.group_id)
     return items
+
+
+def plan_roles(items: List[Item], backend, wanted: List[str], reconcile: bool = False) -> None:
+    """Work out which roles each group still needs (add-only).
+
+    In scope: every group the tool sets up in this run (group or mapper missing). With ``reconcile`` also groups
+    that are already fully set up. Groups that are skipped (conflict, duplicate) never get roles.
+    """
+    for it in items:
+        if it.status not in ("planned", "up-to-date"):
+            continue
+        if not (it.create_group or it.create_mapper or reconcile):
+            continue
+        have = backend.current(it.group_id) if it.group_id else set()
+        it.roles_to_add = [r for r in wanted if r not in have]
+        log.info("plan [%s] roles wanted=%s already present=%s to add=%s", it.cx_name, wanted,
+                 sorted(set(wanted) & have), it.roles_to_add)
+        if it.roles_to_add and it.status == "up-to-date":
+            it.status, it.detail = "planned", "roles missing (--reconcile-roles)"
 
 
 def mapper_config(g: EntraGroup, cx_name: str, claim: str, match_on: str, sync_mode: str,
@@ -109,49 +137,76 @@ def mapper_config(g: EntraGroup, cx_name: str, claim: str, match_on: str, sync_m
     }
 
 
-def fetch_all_groups(groups_api, realm: str, page: int = 100) -> set:
-    names, first = set(), 0
+def fetch_all_groups(groups_api, realm: str, page: int = 100) -> Dict[str, str]:
+    """Top-level CxOne groups as {name: id}."""
+    out, first = {}, 0
     while True:
         batch = groups_api.get_groups_by_realm(realm, brief_representation=True, first=first, max=page)
-        names.update(b.name for b in batch)
+        out.update({b.name: b.id for b in batch})
         if len(batch) < page:
-            return names
+            return out
         first += page
 
 
+def _find_group_id(groups_api, realm: str, name: str) -> str:
+    for g in groups_api.get_groups_by_realm(realm, brief_representation=True, search=name, exact="true", max=100):
+        if g.name == name:
+            return g.id
+    gid = fetch_all_groups(groups_api, realm).get(name)
+    if not gid:
+        raise RuntimeError(f"group '{name}' not found right after creating it")
+    return gid
+
+
 def apply_plan(items: List[Item], groups_api, idp_api, realm: str, alias: str, claim: str,
-               match_on: str, sync_mode: str, kind: str = "classic") -> None:
+               match_on: str, sync_mode: str, kind: str = "classic", roles_backend=None) -> None:
+    """Per group: create group -> assign roles (verified) -> create mapper last.
+
+    The mapper goes last on purpose: if anything before it fails, no mapper exists, so the next run sees the group as
+    not yet set up and finishes the job (including the roles).
+    """
     from CheckmarxPythonSDK.CxOne.KeycloakAPI.dto.GroupRepresentation import GroupRepresentation
     from CheckmarxPythonSDK.CxOne.KeycloakAPI.dto.IdentityProviderMapperRepresentation import (
         IdentityProviderMapperRepresentation,
     )
-    for it in items:
-        if it.status != "planned":
-            continue
+    todo = [i for i in items if i.status == "planned"]
+    for n, it in enumerate(todo, 1):
+        tag = f"[{it.cx_name}] ({n}/{len(todo)})"
         try:
             if it.create_group:
                 groups_api.post_groups(realm, GroupRepresentation(name=it.cx_name))
+                it.group_id = _find_group_id(groups_api, realm, it.cx_name)
+                log.info("%s created group id=%s", tag, it.group_id)
+            if it.roles_to_add:
+                roles_backend.assign(it.group_id, it.roles_to_add)
+                it.roles_added = list(it.roles_to_add)
+                log.info("%s assigned and verified roles %s", tag, it.roles_added)
             if it.create_mapper:
-                # The SDK's post_mappers() returns False on success (it expects 200, Keycloak sends 201),
-                # so the return value is ignored; HTTP errors raise and results are verified afterwards.
+                # The SDK's post_mappers() used to return False on success (200 vs 201); the return value is
+                # ignored and the result is verified afterwards.
                 idp_api.post_mappers(realm, alias, IdentityProviderMapperRepresentation(
                     name=mapper_name(it.entra),
                     identity_provider_alias=alias,
                     identity_provider_mapper=MAPPER_TYPES[kind],
                     config=mapper_config(it.entra, it.cx_name, claim, match_on, sync_mode, kind),
                 ))
-            it.status = "created"
+                log.info("%s created %s mapper %s", tag, MAPPER_TYPES[kind], mapper_name(it.entra))
+            it.status = "created" if (it.create_group or it.create_mapper) else "updated"
         except Exception as exc:  # keep going; report every failure at the end
             it.status, it.detail = "failed", str(exc)[:300]
-            log.error("%s: %s", it.cx_name, it.detail)
+            log.error("%s FAILED: %s%s", tag, it.detail,
+                      " (mapper not created; a rerun will retry this group)" if it.create_mapper else "")
+            log.debug("%s traceback", tag, exc_info=True)
 
 
 def verify(items: List[Item], groups_api, idp_api, realm: str, alias: str) -> List[Item]:
     groups = fetch_all_groups(groups_api, realm)
     mappers = {m.name for m in idp_api.get_mappers(realm, alias)}
+    log.info("verify: %d groups and %d mappers present in CxOne", len(groups), len(mappers))
     bad = []
     for it in items:
         if it.status == "created" and (it.cx_name not in groups or mapper_name(it.entra) not in mappers):
             it.status, it.detail = "failed", "not found after creation"
+            log.error("[%s] verification failed: group or mapper missing after creation", it.cx_name)
             bad.append(it)
     return bad

@@ -6,3 +6,4 @@ __pycache__/
 !.env.example
 reports/
 .DS_Store
+logs/
