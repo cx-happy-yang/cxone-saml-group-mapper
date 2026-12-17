@@ -242,6 +242,180 @@ ids), the verification result, every failure (with stack trace at debug level) a
 URL only; no tokens, secrets or request bodies are logged, and the Microsoft auth library's debug output is switched off). The console shows the same at a shorter level; add `-v`
 for debug output there too. Keep the log of an `--apply` run as the record of what was changed.
 
+## Worked example (real run)
+
+This is a real session, run with the setup below. The only edits are shortened group object IDs (`d64468ab-…`) and,
+in the apply and rerun output, the per-group `plan` lines, which are identical to the dry run.
+
+> The steps 3-5 output was captured just before group-claim auto-detection was added. Current versions also print
+> `Group claim matching: id (auto-detected)` right after the line `Roles verified, ...` (see step 2 for what it is based on);
+> everything else is unchanged.
+
+| What | Value in this example |
+|---|---|
+| Entra tenant | a personal (free) tenant. Its tenant ID, the app's client ID and the secret are in `entra.env` and never shown |
+| Entra app registration | **`CxOne-Happy`**, the SAML app for CxOne (identifier URI `https://sng.iam.checkmarx.net/auth/realms/happy`), Graph permission `Group.Read.All` |
+| Entra groups | `dev` (already mapped by hand in CxOne) and the new test groups `cxtest-alpha`, `cxtest-beta`, `cxtest-gamma` |
+| CxOne tenant | **`happy`**, server `https://sng.ast.checkmarx.net`, IAM `https://sng.iam.checkmarx.net` |
+| CxOne SAML identity provider | alias **`saml`** (it already had 6 mappers, one of them a hand-made `dev` group mapper) |
+| Roles to assign | `view-projects`, `view-scans` (read-only roles) |
+
+**1. Configuration** (`~/.Checkmarx/config.ini`, and `entra.env` next to the code)
+
+```ini
+[CxOne]
+server = https://sng.ast.checkmarx.net
+access_control_url = https://sng.iam.checkmarx.net
+tenant_name = happy
+refresh_token = <CxOne API key>
+```
+
+```
+AZURE_TENANT_ID=<tenant ID>
+AZURE_CLIENT_ID=<client ID of CxOne-Happy>
+AZURE_CLIENT_SECRET=<secret Value>
+```
+
+```bash
+cd cxone-saml-group-mapper
+set -a; . ./entra.env; set +a        # load the Entra settings into this shell
+```
+
+**2. What does the SAML app send: group IDs or names?** (read-only)
+
+```bash
+.venv/bin/python -m cxone_saml_group_mapper --alias saml --check-claim --log-file logs/claim-check.log
+```
+```
+SAML group claim check:
+  - groupMembershipClaims = SecurityGroup
+  - SAML groups claim extra properties = none (default)
+  - groups in tenant: 4 (4 cloud-only, 0 synced from on-premises AD)
+  - Default: groups are emitted by OBJECT ID -> use --match-on id (the tool's default).
+  - Existing CxOne mappers on this IdP match 4 GUID value(s) and 0 other value(s).
+  - This is read from the app configuration; confirm with one real SAML assertion before a big rollout.
+Group claim carries: ID  ->  run with --match-on id
+Log: logs/claim-check.log
+```
+
+**3. Dry run** (changes nothing; `cxtest-beta` had been created by hand beforehand, without roles or a mapper)
+
+```bash
+.venv/bin/python -m cxone_saml_group_mapper --alias saml --name-prefix cxtest- \
+    --roles view-projects view-scans --report reports/full-1-dryrun.csv --log-file logs/full-1-dryrun.log
+```
+```
+INFO cxone-saml-group-mapper 0.2.0; mode=DRY RUN; log file: logs/full-1-dryrun.log
+INFO CxOne realm: happy; identity provider alias: saml
+INFO Access Management Phase 2 is not available on this tenant; using Keycloak role mappings
+INFO Role backend: keycloak (client ast-app, 197 roles available)
+INFO Roles verified, all 2 exist in CxOne: ['view-projects', 'view-scans']
+INFO Read 3 groups from Microsoft Entra ID
+INFO CxOne currently has 11 top-level groups and 6 mappers on 'saml'
+INFO plan [cxtest-alpha] entra=d64468ab-… -> planned
+INFO plan [cxtest-beta] entra=d608980e-… -> planned
+INFO plan [cxtest-gamma] entra=76b83383-… -> planned
+INFO plan [cxtest-alpha] roles wanted=['view-projects', 'view-scans'] already present=[] to add=['view-projects', 'view-scans']
+INFO plan [cxtest-beta] roles wanted=['view-projects', 'view-scans'] already present=[] to add=['view-projects', 'view-scans']
+INFO plan [cxtest-gamma] roles wanted=['view-projects', 'view-scans'] already present=[] to add=['view-projects', 'view-scans']
+INFO summary: {'planned': 3}
+Entra groups selected: 3
+DRY RUN (no changes). Re-run with --apply to execute.
+  planned: 3
+  role assignments planned: 6
+Report: reports/full-1-dryrun.csv
+Log: logs/full-1-dryrun.log
+```
+
+`reports/full-1-dryrun.csv` shows per group what would happen (`create_group` is `False` for `cxtest-beta`: it exists
+and is reused, only its roles and mapper are added):
+
+```
+cxone_group,create_group,create_mapper,roles_to_add,roles_added,status,detail
+cxtest-alpha,True,True,view-projects|view-scans,,planned,
+cxtest-beta,False,True,view-projects|view-scans,,planned,
+cxtest-gamma,True,True,view-projects|view-scans,,planned,
+```
+
+**4. Apply** (same command plus `--apply`). Per group: group, then roles (verified), then mapper. `cxtest-beta` has no
+"created group" line because it already existed:
+
+```bash
+.venv/bin/python -m cxone_saml_group_mapper --alias saml --name-prefix cxtest- \
+    --roles view-projects view-scans --apply --report reports/full-2-apply.csv --log-file logs/full-2-apply.log
+```
+```
+INFO cxone-saml-group-mapper 0.2.0; mode=APPLY; log file: logs/full-2-apply.log
+INFO CxOne realm: happy; identity provider alias: saml
+INFO Access Management Phase 2 is not available on this tenant; using Keycloak role mappings
+INFO Role backend: keycloak (client ast-app, 197 roles available)
+INFO Roles verified, all 2 exist in CxOne: ['view-projects', 'view-scans']
+INFO Read 3 groups from Microsoft Entra ID
+INFO CxOne currently has 11 top-level groups and 6 mappers on 'saml'
+INFO … (one plan line per group, as in the dry run) …
+INFO [cxtest-alpha] (1/3) created group id=68087c28-…
+INFO [cxtest-alpha] (1/3) assigned and verified roles ['view-projects', 'view-scans']
+INFO [cxtest-alpha] (1/3) created saml-groups-idp-mapper mapper entra-d64468ab-…
+INFO [cxtest-beta] (2/3) assigned and verified roles ['view-projects', 'view-scans']
+INFO [cxtest-beta] (2/3) created saml-groups-idp-mapper mapper entra-d608980e-…
+INFO [cxtest-gamma] (3/3) created group id=590711cf-…
+INFO [cxtest-gamma] (3/3) assigned and verified roles ['view-projects', 'view-scans']
+INFO [cxtest-gamma] (3/3) created saml-groups-idp-mapper mapper entra-76b83383-…
+INFO verify: 13 groups and 9 mappers present in CxOne
+INFO summary: {'created': 3}
+Entra groups selected: 3
+  created: 3
+  role assignments made: 6
+Report: reports/full-2-apply.csv
+Log: logs/full-2-apply.log
+```
+
+**5. Run it again**: nothing is created twice, no role is assigned again:
+
+```
+INFO cxone-saml-group-mapper 0.2.0; mode=APPLY; log file: logs/full-3-rerun.log
+INFO CxOne realm: happy; identity provider alias: saml
+INFO Access Management Phase 2 is not available on this tenant; using Keycloak role mappings
+INFO Role backend: keycloak (client ast-app, 197 roles available)
+INFO Roles verified, all 2 exist in CxOne: ['view-projects', 'view-scans']
+INFO Read 3 groups from Microsoft Entra ID
+INFO CxOne currently has 13 top-level groups and 9 mappers on 'saml'
+INFO … (one plan line per group, as in the dry run) …
+INFO verify: 13 groups and 9 mappers present in CxOne
+INFO summary: {'up-to-date': 3}
+Entra groups selected: 3
+  up-to-date: 3
+  role assignments made: 0
+Report: reports/full-3-rerun.csv
+Log: logs/full-3-rerun.log
+```
+
+**6. Result in CxOne** (checked independently of the tool, by reading CxOne directly):
+
+| Group | Roles | Mapper (type `saml-groups-idp-mapper`) |
+|---|---|---|
+| `cxtest-alpha` | `view-projects`, `view-scans` | `entra-d64468ab-…` |
+| `cxtest-beta` | `view-projects`, `view-scans` | `entra-d608980e-…` |
+| `cxtest-gamma` | `view-projects`, `view-scans` | `entra-76b83383-…` |
+
+The tenant went from 10 groups and 6 mappers to 13 groups and 9 mappers; the hand-made `dev` mapper and group were
+not touched. You can see the same in CxOne under *Access Management → Groups* and *Settings → Identity Providers →
+saml → Mappers*.
+
+**Other commands used in this setup**
+
+```bash
+# only a subset of groups, by regular expression, with the roles from a file
+.venv/bin/python -m cxone_saml_group_mapper --alias saml --include-regex '^cxtest-' --roles-file roles.txt --apply
+
+# groups from a CSV file (no Microsoft Graph needed), dry run
+.venv/bin/python -m cxone_saml_group_mapper --alias saml --groups-csv groups.csv --roles view-projects
+
+# a typo in a role name is caught before anything changes
+.venv/bin/python -m cxone_saml_group_mapper --alias saml --roles view-projcts
+#   ERROR Role 'view-projcts' does not exist in CxOne (did you mean: view-projects, view-project-params, view-pools?)
+```
+
 ## 5. How duplicates are avoided
 
 Before changing anything, the tool reads every mapper already on the identity provider.
