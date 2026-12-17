@@ -74,7 +74,8 @@ def test_plan_roles_scope_and_add_only():
     b.have["gid-done"] = {"view-projects"}
     items = sync.build_plan(
         [G("1", "new"), G("2", "done"), G("3", "half")], {"done": "gid-done", "half": "gid-half"},
-        [SimpleNamespace(name="entra-2", identity_provider_mapper=sync.CLASSIC, config={})])
+        [SimpleNamespace(name="done-group-mapper", identity_provider_mapper=sync.CLASSIC,
+                         config={"attribute.name": sync.DEFAULT_CLAIM, "attribute.value": "2", "attribute.groups": "/done"})])
     sync.plan_roles(items, b, ["view-projects", "view-scans"])
     by = {i.cx_name: i for i in items}
     assert by["new"].roles_to_add == ["view-projects", "view-scans"]
@@ -98,7 +99,7 @@ def test_apply_order_group_roles_mapper_and_verify():
     sync.apply_plan(items, groups, idp, "r", "saml", sync.DEFAULT_CLAIM, "id", "FORCE", "classic", b)
     it = items[0]
     assert it.status == "created" and it.group_id == "gid-A" and it.roles_added == ["view-projects"]
-    assert b.assigned == [("gid-A", ["view-projects"])] and idp.created == ["entra-1"]
+    assert b.assigned == [("gid-A", ["view-projects"])] and idp.created == ["A-group-mapper"]
 
 
 def test_role_failure_creates_no_mapper_and_rerun_finishes():
@@ -108,15 +109,18 @@ def test_role_failure_creates_no_mapper_and_rerun_finishes():
     sync.apply_plan(items, groups, idp, "r", "saml", sync.DEFAULT_CLAIM, "id", "FORCE", "classic", b)
     st = {i.cx_name: i.status for i in items}
     assert st == {"A": "failed", "B": "created"}          # one failure does not stop the others
-    assert idp.created == ["entra-2"]                      # no mapper for the failed group
+    assert idp.created == ["B-group-mapper"]                     # no mapper for the failed group
     # rerun: the group exists without a mapper, so it is set up again, roles included
     b.fail_for.clear()
-    mappers = [SimpleNamespace(name=n, identity_provider_mapper=sync.CLASSIC, config={}) for n in idp.created]
+    vals = {"A-group-mapper": ("1", "/A"), "B-group-mapper": ("2", "/B")}
+    mappers = [SimpleNamespace(name=n, identity_provider_mapper=sync.CLASSIC,
+                               config={"attribute.name": sync.DEFAULT_CLAIM, "attribute.value": vals[n][0],
+                                       "attribute.groups": vals[n][1]}) for n in idp.created]
     items2 = sync.build_plan([G("1", "A"), G("2", "B")], sync.fetch_all_groups(groups, "r"), mappers)
     sync.plan_roles(items2, b, ["view-projects"])
     sync.apply_plan(items2, groups, idp, "r", "saml", sync.DEFAULT_CLAIM, "id", "FORCE", "classic", b)
     assert {i.cx_name: i.status for i in items2} == {"A": "created", "B": "up-to-date"}
-    assert idp.created == ["entra-2", "entra-1"] and b.have["gid-A"] == {"view-projects"}
+    assert idp.created == ["B-group-mapper", "A-group-mapper"] and b.have["gid-A"] == {"view-projects"}
 
 
 def test_keycloak_backend_assign_verifies_by_reading_back():
@@ -166,7 +170,8 @@ def test_make_backend_falls_back_when_phase2_unavailable(monkeypatch):
 
 def test_reconcile_only_topup_is_reported_as_updated():
     b, groups, idp = FakeBackend(), FakeGroups({"A": "gid-A"}), FakeIdp()
-    mappers = [SimpleNamespace(name="entra-1", identity_provider_mapper=sync.CLASSIC, config={})]
+    mappers = [SimpleNamespace(name="A-group-mapper", identity_provider_mapper=sync.CLASSIC,
+                         config={"attribute.name": sync.DEFAULT_CLAIM, "attribute.value": "1", "attribute.groups": "/A"})]
     items = sync.build_plan([G("1", "A")], {"A": "gid-A"}, mappers)
     sync.plan_roles(items, b, ["view-projects"], reconcile=True)
     sync.apply_plan(items, groups, idp, "r", "saml", sync.DEFAULT_CLAIM, "id", "FORCE", "classic", b)

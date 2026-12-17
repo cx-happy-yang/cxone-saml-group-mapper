@@ -14,12 +14,13 @@ CLASSIC = "saml-groups-idp-mapper"
 # Keycloak "Advanced Attribute to Group".
 ADVANCED = "saml-advanced-group-idp-mapper"
 MAPPER_TYPES = {"classic": CLASSIC, "advanced": ADVANCED}
-MAPPER_PREFIX = "entra-"
+MAPPER_SUFFIX = "-group-mapper"
 
 
-def mapper_name(g: EntraGroup) -> str:
-    # Keyed on the immutable object id so reruns are idempotent even if the group is renamed.
-    return f"{MAPPER_PREFIX}{g.object_id}"
+def mapper_name(cx_name: str) -> str:
+    # Named after the CxOne group so admins can read it. Reruns stay idempotent because an existing mapper for
+    # the same claim value is detected by its config (any name), not by this name.
+    return f"{cx_name}{MAPPER_SUFFIX}"
 
 
 def cx_group_name(g: EntraGroup) -> str:
@@ -77,13 +78,15 @@ def build_plan(entra_groups: List[EntraGroup], cx_group_names: Dict[str, str], m
             it.status, it.detail = "skipped", "CxOne group missing and --no-create-groups set"
             continue
         bound = bindings.get((claim, match_value(g, match_on)))
-        if mapper_name(g) in mapper_names:
-            it.create_mapper = False
-        elif bound and f"/{it.cx_name}" in bound:
+        if bound and f"/{it.cx_name}" in bound:
             it.create_mapper, it.detail = False, "already covered by an existing mapper"
         elif bound:
             it.status = "skipped"
             it.detail = f"value already mapped to {sorted(bound)} by an existing mapper (conflict)"
+            continue
+        elif mapper_name(it.cx_name) in mapper_names:
+            it.status = "skipped"
+            it.detail = f"a mapper named '{mapper_name(it.cx_name)}' already exists with a different value (conflict)"
             continue
         else:
             it.create_mapper = True
@@ -194,12 +197,12 @@ def apply_plan(items: List[Item], groups_api, idp_api, realm: str, alias: str, c
                 # The SDK's post_mappers() used to return False on success (200 vs 201); the return value is
                 # ignored and the result is verified afterwards.
                 idp_api.post_mappers(realm, alias, IdentityProviderMapperRepresentation(
-                    name=mapper_name(it.entra),
+                    name=mapper_name(it.cx_name),
                     identity_provider_alias=alias,
                     identity_provider_mapper=MAPPER_TYPES[kind],
                     config=mapper_config(it.entra, it.cx_name, claim, match_on, sync_mode, kind),
                 ))
-                log.info("%s created %s mapper %s", tag, MAPPER_TYPES[kind], mapper_name(it.entra))
+                log.info("%s created %s mapper %s", tag, MAPPER_TYPES[kind], mapper_name(it.cx_name))
             it.status = "created" if (it.create_group or it.create_mapper) else "updated"
         except Exception as exc:  # keep going; report every failure at the end
             it.status, it.detail = "failed", str(exc)[:300]
@@ -214,7 +217,7 @@ def verify(items: List[Item], groups_api, idp_api, realm: str, alias: str) -> Li
     log.info("verify: %d groups and %d mappers present in CxOne", len(groups), len(mappers))
     bad = []
     for it in items:
-        if it.status == "created" and (it.cx_name not in groups or mapper_name(it.entra) not in mappers):
+        if it.status == "created" and (it.cx_name not in groups or mapper_name(it.cx_name) not in mappers):
             it.status, it.detail = "failed", "not found after creation"
             log.error("[%s] verification failed: group or mapper missing after creation", it.cx_name)
             bad.append(it)

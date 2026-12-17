@@ -366,12 +366,12 @@ INFO CxOne currently has 11 top-level groups and 6 mappers on 'saml'
 INFO … (one plan line per group, as in the dry run) …
 INFO [cxtest-alpha] (1/3) created group id=68087c28-…
 INFO [cxtest-alpha] (1/3) assigned and verified roles ['view-projects', 'view-scans']
-INFO [cxtest-alpha] (1/3) created saml-groups-idp-mapper mapper entra-d64468ab-…
+INFO [cxtest-alpha] (1/3) created saml-groups-idp-mapper mapper cxtest-alpha-group-mapper
 INFO [cxtest-beta] (2/3) assigned and verified roles ['view-projects', 'view-scans']
-INFO [cxtest-beta] (2/3) created saml-groups-idp-mapper mapper entra-d608980e-…
+INFO [cxtest-beta] (2/3) created saml-groups-idp-mapper mapper cxtest-beta-group-mapper
 INFO [cxtest-gamma] (3/3) created group id=590711cf-…
 INFO [cxtest-gamma] (3/3) assigned and verified roles ['view-projects', 'view-scans']
-INFO [cxtest-gamma] (3/3) created saml-groups-idp-mapper mapper entra-76b83383-…
+INFO [cxtest-gamma] (3/3) created saml-groups-idp-mapper mapper cxtest-gamma-group-mapper
 INFO verify: 13 groups and 9 mappers present in CxOne
 INFO summary: {'created': 3}
 Entra groups selected: 3
@@ -405,9 +405,9 @@ Log: logs/full-3-rerun.log
 
 | Group | Roles | Mapper (type `saml-groups-idp-mapper`) |
 |---|---|---|
-| `cxtest-alpha` | `view-projects`, `view-scans` | `entra-d64468ab-…` |
-| `cxtest-beta` | `view-projects`, `view-scans` | `entra-d608980e-…` |
-| `cxtest-gamma` | `view-projects`, `view-scans` | `entra-76b83383-…` |
+| `cxtest-alpha` | `view-projects`, `view-scans` | `cxtest-alpha-group-mapper` |
+| `cxtest-beta` | `view-projects`, `view-scans` | `cxtest-beta-group-mapper` |
+| `cxtest-gamma` | `view-projects`, `view-scans` | `cxtest-gamma-group-mapper` |
 
 The tenant went from 10 groups and 6 mappers to 13 groups and 9 mappers; the hand-made `dev` mapper and group were
 not touched. You can see the same in CxOne under *Access Management → Groups* and *Settings → Identity Providers →
@@ -434,14 +434,16 @@ Before changing anything, the tool reads every mapper already on the identity pr
 - A group whose claim and value are **already mapped to the same CxOne group** by an existing mapper of either
   supported type — including mappers created by hand, under any name — is reported `up-to-date`. No second
   mapper is created.
-- Mappers the tool creates are named `entra-<Entra object ID>`, so running it again recognises them.
+- Mappers the tool creates are named `<group-name>-group-mapper` (for example `Developers-group-mapper`). Running
+  it again recognises them by their claim value, not by name. A mapper with that name but a different value is
+  reported as a conflict and skipped.
 - Existing CxOne groups are reused, never recreated.
 - Group names containing `/` are written with `-` (CxOne uses `/` as the path separator).
 
 ## 6. Removing what the tool created
 
-There is no cleanup command yet. Mappers created by the tool are named `entra-<object ID>` and map to CxOne groups
-of the same name as the Entra group; delete them in CxOne (Settings → Identity Providers → your provider →
+There is no cleanup command yet. Mappers created by the tool are named `<group-name>-group-mapper` and map to the CxOne group
+of that name; delete them in CxOne (Settings → Identity Providers → your provider →
 Mappers) and delete the groups under Access Management → Groups. Check the `result.csv` report for the exact list.
 
 ## 7. Troubleshooting

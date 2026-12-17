@@ -19,7 +19,7 @@ HAND_MADE = M("group", sync.CLASSIC, **{"attribute.name": C, "attribute.value": 
 
 def test_plan_idempotent_and_duplicates():
     groups = [G("1", "Devs"), G("2", "Ops"), G("3", "Devs"), G("4", "a/b")]
-    items = sync.build_plan(groups, {"Ops": "id-ops"}, [M("entra-2", sync.CLASSIC)])
+    items = sync.build_plan(groups, {"Ops": "id-ops"}, [M("Ops-group-mapper", sync.CLASSIC, **{"attribute.name": C, "attribute.value": "2", "attribute.groups": "/Ops"})])
     by = {i.entra.object_id: i for i in items}
     assert by["1"].create_group and by["1"].create_mapper
     assert by["2"].status == "up-to-date"
@@ -90,3 +90,13 @@ def test_csv_source_and_filters(tmp_path):
     assert [g.object_id for g in groups] == ["id1", "id2"]
     assert [g.display_name for g in filter_groups(groups, name_prefix="CX-")] == ["CX-One"]
     assert [g.display_name for g in filter_groups(groups, include_regex="ther$")] == ["Other"]
+
+
+def test_mapper_is_named_after_the_group():
+    assert sync.mapper_name("Devs") == "Devs-group-mapper"
+
+
+def test_same_mapper_name_with_other_value_is_a_conflict():
+    clash = M("Devs-group-mapper", sync.CLASSIC, **{"attribute.name": C, "attribute.value": "other", "attribute.groups": "/x"})
+    it = sync.build_plan([G("1", "Devs")], {}, [clash])[0]
+    assert it.status == "skipped" and "Devs-group-mapper" in it.detail
