@@ -89,3 +89,21 @@ def run_check(entra, app_id: str, mappers, claim: str) -> Verdict:
             values.append(c.get("attribute.value", ""))
     log.info("Checking app '%s' (%s)", app.get("displayName"), app_id)
     return describe_group_claim(app, groups, values)
+
+
+def auto_match_on(entra, app_id: str, mappers, claim: str) -> str:
+    """Pick --match-on from the app configuration, or raise RuntimeError if it cannot be decided safely.
+
+    Failing is deliberate: guessing wrong would create mappers that look fine but never match a login.
+    """
+    verdict = run_check(entra, app_id, mappers, claim)
+    for n in verdict.notes:
+        log.info("claim check: %s", n)
+        if n.startswith("WARNING"):
+            log.warning("claim check: %s", n)
+    if not verdict.suggested_match_on:
+        raise RuntimeError("the SAML groups claim carries '%s', which this tool cannot map; see the log. "
+                           "Fix the claim or choose --match-on explicitly" % verdict.emits)
+    log.info("Group claim carries %s -> using --match-on %s (auto-detected)", verdict.emits.upper(),
+             verdict.suggested_match_on)
+    return verdict.suggested_match_on

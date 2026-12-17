@@ -20,9 +20,10 @@ def parse_args(argv=None):
     p.add_argument("--alias", required=True, help="Alias of the SAML identity provider in CxOne")
     p.add_argument("--claim", default=sync.DEFAULT_CLAIM, help="SAML attribute name carrying group membership "
                    "(default: %(default)s)")
-    p.add_argument("--match-on", choices=["id", "name"], default="id",
-                   help="Entra sends group object IDs by default (id). Use 'name' only if the app "
-                        "is configured to emit group display names.")
+    p.add_argument("--match-on", choices=["auto", "id", "name"], default="auto",
+                   help="What the SAML groups claim carries. auto (default) reads the Entra app's group-claim "
+                        "settings and picks id (object IDs) or name (display names); stops if it cannot decide. "
+                        "With --groups-csv and no Entra credentials auto falls back to id.")
     p.add_argument("--sync-mode", choices=["FORCE", "INHERIT", "IMPORT", "LEGACY"], default="FORCE",
                    help="Mapper sync mode (FORCE re-evaluates membership on every login)")
     p.add_argument("--mapper-type", choices=["classic", "advanced"], default="classic",
@@ -124,6 +125,24 @@ def main(argv=None) -> int:
         print(f"Log: {log_file}")
         return 0 if verdict.suggested_match_on else 1
 
+    match_on = args.match_on
+    if match_on == "auto":
+        have_entra = all(os.environ.get(k) for k in ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"))
+        if not have_entra:
+            match_on = "id"
+            log.warning("--match-on auto: no Entra credentials, cannot read the claim settings; assuming group "
+                        "object IDs (id). Verify with --check-claim.")
+        else:
+            entra_c = EntraClient(os.environ["AZURE_TENANT_ID"], os.environ["AZURE_CLIENT_ID"], os.environ["AZURE_CLIENT_SECRET"])
+            try:
+                match_on = claimcheck.auto_match_on(entra_c, args.app_id or os.environ["AZURE_CLIENT_ID"],
+                                                    idp_api.get_mappers(realm, args.alias), args.claim)
+            except RuntimeError as exc:
+                log.error("Cannot determine what the SAML groups claim carries: %s", exc)
+                log.error("Nothing was changed. Pass --match-on id|name explicitly to override.")
+                return 2
+        print(f"Group claim matching: {match_on} (auto-detected)" if have_entra else f"Group claim matching: {match_on} (assumed)")
+
     # Roles are validated first, so a typo stops the run before anything is read or changed.
     backend = None
     if wanted_roles:
@@ -149,12 +168,12 @@ def main(argv=None) -> int:
     cx_groups = sync.fetch_all_groups(groups_api, realm)
     mappers = idp_api.get_mappers(realm, args.alias)
     log.info("CxOne currently has %d top-level groups and %d mappers on '%s'", len(cx_groups), len(mappers), args.alias)
-    items = sync.build_plan(groups, cx_groups, mappers, args.create_groups, args.claim, args.match_on)
+    items = sync.build_plan(groups, cx_groups, mappers, args.create_groups, args.claim, match_on)
     if backend:
         sync.plan_roles(items, backend, wanted_roles, args.reconcile_roles)
 
     if args.apply:
-        sync.apply_plan(items, groups_api, idp_api, realm, args.alias, args.claim, args.match_on, args.sync_mode,
+        sync.apply_plan(items, groups_api, idp_api, realm, args.alias, args.claim, match_on, args.sync_mode,
                         args.mapper_type, backend)
         sync.verify(items, groups_api, idp_api, realm, args.alias)
     else:

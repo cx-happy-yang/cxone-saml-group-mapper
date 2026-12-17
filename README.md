@@ -129,7 +129,9 @@ you want to `groups.csv` (columns `id,displayName`, a header row is required, bl
 
 Entra can emit group **object IDs** (the default), **display names** ("Cloud-only group display names") or, for groups
 synced from on-premises AD, **sAMAccountName**. The mappers must use the same kind of value as the assertion, or no
-user will land in any group, and the tool cannot see that on its own. So before the first real run:
+user will land in any group. **The tool detects this automatically** (`--match-on auto`, the default): every run reads
+the app's group-claim settings first and uses object IDs or display names accordingly, so no extra command is needed.
+To look at the result on its own, without mapping anything:
 
 ```bash
 .venv/bin/python -m cxone_saml_group_mapper --alias <idp-alias> --check-claim
@@ -186,7 +188,7 @@ Give the role names as they appear in CxOne:
 | `--alias` | *(required)* | Alias of the SAML identity provider in CxOne |
 | `--mapper-type` | `classic` | `classic` = Checkmarx *SAML Attribute to Groups* (the same type as mappers created by hand in the UI). `advanced` = Keycloak *Advanced Attribute to Group* |
 | `--claim` | `http://schemas.microsoft.com/ws/2008/06/identity/claims/groups` | SAML attribute that carries the groups |
-| `--match-on` | `id` | `id` = match on group object ID (Entra's default). `name` only if the app is configured to send group names |
+| `--match-on` | `auto` | `auto` reads the Entra app's group-claim settings and picks `id` (object IDs) or `name` (display names); it stops without changing anything if the claim kind cannot be mapped or cannot be read. Force `id`/`name` to skip detection |
 | `--sync-mode` | `FORCE` | `FORCE` re-evaluates membership at every login, so removing a user from a group in Entra takes effect |
 | `--report FILE` | – | Write the plan/result as CSV (includes `roles_to_add` / `roles_added`) |
 | `--log-file FILE` | `logs/run-<timestamp>.log` | Detailed log, see below |

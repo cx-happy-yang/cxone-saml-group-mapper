@@ -34,3 +34,29 @@ def test_no_group_claim():
 def test_existing_mapper_values_cross_check():
     assert any("WARNING" in n for n in d(app(), [], [GUID, "Devs"]).notes)
     assert any("WARNING" in n for n in d(app(flags=["cloud_displayname"]), [], [GUID]).notes)
+
+
+import pytest
+from cxone_saml_group_mapper import claimcheck
+
+
+class FakeEntra:
+    def __init__(self, app, groups=(), fail=False):
+        self.app, self.groups, self.fail = app, list(groups), fail
+
+    def _get(self, url, params=None):
+        if self.fail:
+            raise RuntimeError("403")
+        return self.app if "applications" in url else {"value": self.groups}
+
+
+def test_auto_match_on_picks_id_or_name():
+    assert claimcheck.auto_match_on(FakeEntra(app()), "x", [], "c") == "id"
+    assert claimcheck.auto_match_on(FakeEntra(app(flags=["cloud_displayname"])), "x", [], "c") == "name"
+
+
+def test_auto_match_on_refuses_to_guess():
+    for bad in (FakeEntra(app(flags=["sam_account_name"])), FakeEntra(app("None", claim=False)),
+                FakeEntra(app(), fail=True)):
+        with pytest.raises(RuntimeError):
+            claimcheck.auto_match_on(bad, "x", [], "c")
